@@ -30,3 +30,8 @@ q.setShuffled(true)
 check(q.current == "c" && q.order.sorted() == ["a", "b", "c", "d"], "shuffle keeps the song and loses none")
 q.setShuffled(false)
 check(q.current == "c" && q.upcoming == ["d"], "unshuffle restores the order")
+
+let home = Subnet.hosts(address: 0x0A00_0017, mask: 0xFFFF_FF00)
+check(home.count == 253 && home.first == "10.0.0.1" && home.last == "10.0.0.254" && !home.contains("10.0.0.23"), "looks at every other address on the Wi-Fi")
+check(Subnet.hosts(address: 0x0A01_0217, mask: 0xFF00_0000).count == 253, "big networks are capped at the nearest 254")
+check(Subnet.hosts(address: 0xC0A8_0105, mask: 0xFFFF_FFFF).isEmpty, "a network with no other devices is skipped")

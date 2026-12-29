@@ -11,10 +11,9 @@ final class Library: ObservableObject {
     @Published private(set) var downloaded: [String: String] = [:]
     @Published private(set) var progress: Progress?
     @Published private(set) var message = ""
-    @Published private(set) var isPaired = Keychain.read() != nil
-    @Published var host = UserDefaults.standard.string(forKey: "host") ?? "" {
-        didSet { UserDefaults.standard.set(host, forKey: "host") }
-    }
+    @Published private(set) var connection: Connection?
+
+    private let cable = CableBridge()
 
     private var byId: [String: Track] = [:]
     private let folder: URL
@@ -59,33 +58,33 @@ final class Library: ObservableObject {
         return image
     }
 
-    func pair(code: String) async {
-        message = "Pairing…"
-        do {
-            let token = try await WaveServer(host: host).pair(code: code)
-            guard Keychain.save(token) else { throw WaveError(message: "Couldn't save the pairing on this iPhone.") }
-            isPaired = true
-            await sync()
-        } catch {
-            message = error.localizedDescription
+    func appBecameActive() {
+        if progress == nil { cable.restart() }
+    }
+
+    func watchConnection() async {
+        while !Task.isCancelled {
+            if progress == nil {
+                let found = await ServerFinder.find(cable: cable, lastHost: UserDefaults.standard.string(forKey: "host") ?? "")
+                if Task.isCancelled { return }
+                if progress == nil, connection != found { connection = found }
+                if case .wifi(let host) = found { UserDefaults.standard.set(host, forKey: "host") }
+            }
+            try? await Task.sleep(for: .seconds(3))
         }
     }
 
     func sync() async {
-        guard progress == nil else { return }
-        guard let token = Keychain.read() else {
-            isPaired = false
-            return
-        }
+        guard progress == nil, let connection else { return }
         progress = Progress()
-        message = "Looking for your PC…"
+        message = "Reading your PC's library…"
         UIApplication.shared.isIdleTimerDisabled = true
         defer {
             progress = nil
             UIApplication.shared.isIdleTimerDisabled = false
         }
         do {
-            let server = WaveServer(host: host, token: token)
+            let server = connection.server
             var remote = try await server.library()
             remote.tracks.removeAll { !$0.isSafe }
             if remote.tracks.isEmpty && !data.tracks.isEmpty {
@@ -96,6 +95,7 @@ final class Library: ObservableObject {
             try save(remote, "library.json")
             let failed = await download(from: server)
             try save(downloaded, "downloaded.json")
+            UserDefaults.standard.set(true, forKey: "synced")
             message = failed == 0 ? "Up to date" : "\(failed) \(failed == 1 ? "file" : "files") couldn't be copied. Sync again to retry."
         } catch {
             message = error.localizedDescription

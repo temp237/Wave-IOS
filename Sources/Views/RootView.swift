@@ -2,7 +2,7 @@ import SwiftUI
 
 struct RootView: View {
     @EnvironmentObject private var library: Library
-    @State private var tab = Keychain.read() == nil ? 3 : 0
+    @State private var tab = UserDefaults.standard.bool(forKey: "synced") ? 0 : 3
 
     var body: some View {
         TabView(selection: $tab) {

@@ -7,10 +7,17 @@ struct WaveError: LocalizedError {
 
 struct WaveServer {
     let host: String
-    var token = ""
+    var port = 47810
+
+    private static let probe: URLSession = {
+        let settings = URLSessionConfiguration.ephemeral
+        settings.timeoutIntervalForRequest = 2
+        settings.timeoutIntervalForResource = 3
+        return URLSession(configuration: settings)
+    }()
 
     private struct Reply: Decodable {
-        let token: String?
+        let app: String?
         let error: String?
     }
 
@@ -18,33 +25,22 @@ struct WaveServer {
         var parts = URLComponents()
         parts.scheme = "http"
         parts.host = host
-        parts.port = 47810
+        parts.port = port
         parts.path = path
-        guard !host.isEmpty, let url = parts.url else { throw WaveError(message: "That address doesn't look right.") }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
-        if !token.isEmpty { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-        return request
+        guard let url = parts.url else { throw WaveError(message: "Couldn't reach your PC.") }
+        return URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
     }
 
     private func check(_ response: URLResponse, _ body: Data?) throws {
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard status != 200 else { return }
-        if status == 401 { throw WaveError(message: "This iPhone isn't paired any more. Pair it again.") }
         let reply = body.flatMap { try? JSONDecoder().decode(Reply.self, from: $0) }
         throw WaveError(message: reply?.error ?? "Your PC answered with error \(status).")
     }
 
-    func pair(code: String) async throws -> String {
-        var request = try request("/pair")
-        request.httpMethod = "POST"
-        request.timeoutInterval = 15
-        request.httpBody = try JSONEncoder().encode(["code": code])
-        let (data, response) = try await URLSession.shared.data(for: request)
-        try check(response, data)
-        guard let token = try JSONDecoder().decode(Reply.self, from: data).token else {
-            throw WaveError(message: "Your PC didn't send a pairing key.")
-        }
-        return token
+    func isWave() async -> Bool {
+        guard let request = try? request("/ping"), let (data, _) = try? await Self.probe.data(for: request) else { return false }
+        return (try? JSONDecoder().decode(Reply.self, from: data))?.app == "Wave"
     }
 
     func library() async throws -> LibraryData {

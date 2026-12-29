@@ -4,6 +4,7 @@ import SwiftUI
 struct WaveApp: App {
     @StateObject private var library: Library
     @StateObject private var player: Player
+    @Environment(\.scenePhase) private var phase
 
     init() {
         let library = Library()
@@ -18,6 +19,9 @@ struct WaveApp: App {
                 .environmentObject(player)
                 .tint(.waveAccent)
                 .preferredColorScheme(.dark)
+                .onChange(of: phase, initial: true) { _, now in
+                    if now == .active { library.appBecameActive() }
+                }
         }
     }
 }
