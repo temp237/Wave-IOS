@@ -16,6 +16,14 @@ struct Track: Codable, Identifiable, Hashable {
         Self.isPlainName(id) && Self.isPlainName(ext) && (cover.isEmpty || Self.isPlainName(cover))
     }
 
+    static func missing(_ ids: [String], from tracks: [String: Track], downloaded: [String: String]) -> [Track] {
+        var seen = Set<String>()
+        return ids.compactMap { id in
+            guard seen.insert(id).inserted, let track = tracks[id], !track.rev.isEmpty, downloaded[id] != track.rev else { return nil }
+            return track
+        }
+    }
+
     private static func isPlainName(_ text: String) -> Bool {
         !text.isEmpty && text.count <= 128 && text.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
     }

@@ -20,9 +20,10 @@ enum Connection: Equatable {
 }
 
 enum ServerFinder {
-    static func find(cable: CableBridge, lastHost: String) async -> Connection? {
+    static func find(cable: CableBridge, lastHost: String, scans: Bool) async -> Connection? {
         if cable.isConnected, await Connection.cable.server.isWave() { return .cable }
         if !lastHost.isEmpty, await WaveServer(host: lastHost).isWave() { return .wifi(lastHost) }
+        guard scans else { return nil }
         return await scan(hosts: wifiAddress().map { Subnet.hosts(address: $0.address, mask: $0.mask) } ?? [])
     }
 

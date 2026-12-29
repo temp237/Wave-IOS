@@ -2,20 +2,29 @@ import SwiftUI
 
 @MainActor
 final class Library: ObservableObject {
-    struct Progress {
-        var done = 0
-        var total = 0
+    private struct Request {
+        let key: String
+        let ids: [String]
+    }
+
+    private struct Job: Sendable {
+        let path: String
+        let destination: URL
+        let track: Track?
     }
 
     @Published private(set) var data = LibraryData()
     @Published private(set) var downloaded: [String: String] = [:]
-    @Published private(set) var progress: Progress?
-    @Published private(set) var message = ""
     @Published private(set) var connection: Connection?
+    @Published private(set) var isRefreshing = false
+    @Published private var requests: [Request] = []
+    @Published var problem: String?
+
+    var looksOften = false
 
     private let cable = CableBridge()
-
     private var byId: [String: Track] = [:]
+    private var lastScan = Date.distantPast
     private let folder: URL
     private let images = NSCache<NSString, UIImage>()
 
@@ -35,11 +44,20 @@ final class Library: ObservableObject {
 
     var tracks: [Track] { data.tracks.filter { downloaded[$0.id] != nil } }
     var playlists: [Playlist] { data.playlists }
+    var isDownloading: Bool { !requests.isEmpty }
 
     func track(_ id: String) -> Track? { byId[id] }
 
     func playable(_ ids: [String]) -> [Track] {
         ids.compactMap { downloaded[$0] == nil ? nil : byId[$0] }
+    }
+
+    func missing(_ ids: [String]) -> [Track] {
+        Track.missing(ids, from: byId, downloaded: downloaded)
+    }
+
+    func isRequested(_ key: String) -> Bool {
+        requests.contains { $0.key == key }
     }
 
     func audioURL(_ track: Track) -> URL {
@@ -59,33 +77,34 @@ final class Library: ObservableObject {
     }
 
     func appBecameActive() {
-        if progress == nil { cable.restart() }
+        lastScan = .distantPast
+        if !isDownloading { cable.restart() }
     }
 
     func watchConnection() async {
         while !Task.isCancelled {
-            if progress == nil {
-                let found = await ServerFinder.find(cable: cable, lastHost: UserDefaults.standard.string(forKey: "host") ?? "")
-                if Task.isCancelled { return }
-                if progress == nil, connection != found { connection = found }
-                if case .wifi(let host) = found { UserDefaults.standard.set(host, forKey: "host") }
+            if !isDownloading, !isRefreshing, UIApplication.shared.applicationState == .active {
+                let scans = looksOften || Date.now.timeIntervalSince(lastScan) > 60
+                if scans { lastScan = .now }
+                let host = UserDefaults.standard.string(forKey: "host") ?? ""
+                let found = await ServerFinder.find(cable: cable, lastHost: host, scans: scans)
+                if !isDownloading, connection != found {
+                    let isNew = connection == nil
+                    connection = found
+                    if case .wifi(let host) = found { UserDefaults.standard.set(host, forKey: "host") }
+                    if isNew { await refresh() }
+                }
             }
             try? await Task.sleep(for: .seconds(3))
         }
     }
 
-    func sync() async {
-        guard progress == nil, let connection else { return }
-        progress = Progress()
-        message = "Reading your PC's library…"
-        UIApplication.shared.isIdleTimerDisabled = true
-        defer {
-            progress = nil
-            UIApplication.shared.isIdleTimerDisabled = false
-        }
+    func refresh() async {
+        guard !isRefreshing, !isDownloading, let connection else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
         do {
-            let server = connection.server
-            var remote = try await server.library()
+            var remote = try await connection.server.library()
             remote.tracks.removeAll { !$0.isSafe }
             if remote.tracks.isEmpty && !data.tracks.isEmpty {
                 throw WaveError(message: "Your PC sent an empty library, so nothing was changed here.")
@@ -93,35 +112,60 @@ final class Library: ObservableObject {
             removeOutdated(comparedTo: remote)
             show(remote)
             try save(remote, "library.json")
-            let failed = await download(from: server)
-            try save(downloaded, "downloaded.json")
-            UserDefaults.standard.set(true, forKey: "synced")
-            message = failed == 0 ? "Up to date" : "\(failed) \(failed == 1 ? "file" : "files") couldn't be copied. Sync again to retry."
         } catch {
-            message = error.localizedDescription
+            problem = "Couldn't load your playlists. \(error.localizedDescription)"
         }
     }
 
-    private func download(from server: WaveServer) async -> Int {
-        let audio = data.tracks.filter { !$0.rev.isEmpty && downloaded[$0.id] != $0.rev }
-        let covers = Set(data.tracks.map(\.cover)).filter {
+    func download(_ ids: [String], key: String) {
+        guard connection != nil, !isRefreshing, !isRequested(key) else { return }
+        let isIdle = requests.isEmpty
+        requests.append(Request(key: key, ids: ids))
+        if isIdle { Task { await runRequests() } }
+    }
+
+    private func runRequests() async {
+        UIApplication.shared.isIdleTimerDisabled = true
+        defer { UIApplication.shared.isIdleTimerDisabled = false }
+        var failed = 0
+        while let request = requests.first, let connection {
+            let result = await copy(missing(request.ids), from: connection.server)
+            failed += result.failed
+            do {
+                try save(downloaded, "downloaded.json")
+            } catch {
+                problem = "Couldn't save your downloads. \(error.localizedDescription)"
+            }
+            if result.lostConnection {
+                self.connection = nil
+                requests = []
+                problem = "Lost the connection to your PC. Tap download again to carry on where it stopped."
+                return
+            }
+            requests.removeFirst()
+        }
+        requests = []
+        if failed > 0 {
+            problem = "\(failed) \(failed == 1 ? "song" : "songs") couldn't be downloaded. Tap download again to retry."
+        }
+    }
+
+    private func copy(_ tracks: [Track], from server: WaveServer) async -> (failed: Int, lostConnection: Bool) {
+        let covers = Set(tracks.map(\.cover)).filter {
             !$0.isEmpty && !FileManager.default.fileExists(atPath: coverURL($0).path)
         }
-        var jobs = covers.map { (path: "/cover/\($0)", to: coverURL($0), track: Track?.none) }
-        jobs += audio.map { (path: "/audio/\($0.id)", to: audioURL($0), track: Optional($0)) }
-        progress = Progress(done: 0, total: jobs.count)
-        message = "Copying your music…"
+        var jobs = covers.map { Job(path: "/cover/\($0)", destination: coverURL($0), track: nil) }
+        jobs += tracks.map { Job(path: "/audio/\($0.id)", destination: audioURL($0), track: $0) }
 
+        var remaining = jobs.makeIterator()
         var failed = 0
-        var next = 0
+        var failedInARow = 0
         await withTaskGroup(of: (Track?, Bool).self) { group in
             func start() {
-                guard next < jobs.count else { return }
-                let job = jobs[next]
-                next += 1
+                guard failedInARow < 5, let job = remaining.next() else { return }
                 group.addTask {
                     do {
-                        try await server.download(job.path, to: job.to)
+                        try await server.download(job.path, to: job.destination)
                         return (job.track, true)
                     } catch {
                         return (job.track, false)
@@ -129,19 +173,21 @@ final class Library: ObservableObject {
                 }
             }
             for _ in 0..<3 { start() }
-            while let (track, ok) = await group.next() {
-                if !ok {
-                    failed += 1
-                } else if let track {
-                    downloaded[track.id] = track.rev
+            while let (track, isDone) = await group.next() {
+                failedInARow = isDone ? 0 : failedInARow + 1
+                if let track {
+                    if isDone {
+                        downloaded[track.id] = track.rev
+                        if downloaded.count % 20 == 0 { try? save(downloaded, "downloaded.json") }
+                    } else {
+                        failed += 1
+                    }
                 }
-                progress?.done += 1
-                if (progress?.done ?? 0) % 20 == 0 { try? save(downloaded, "downloaded.json") }
                 start()
             }
         }
-        objectWillChange.send()
-        return failed
+        guard failedInARow > 0 else { return (failed, false) }
+        return (failed, !(await server.isWave()))
     }
 
     private func removeOutdated(comparedTo remote: LibraryData) {

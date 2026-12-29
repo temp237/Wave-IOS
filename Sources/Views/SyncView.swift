@@ -16,31 +16,34 @@ struct SyncView: View {
                             Text("Looking for your PC…")
                         }
                     }
-                    Button("Sync now") { Task { await library.sync() } }
-                        .disabled(library.connection == nil || library.progress != nil)
+                    Button(library.isRefreshing ? "Checking…" : "Check for changes") { Task { await library.refresh() } }
+                        .disabled(library.connection == nil || library.isRefreshing || library.isDownloading)
                 } header: {
                     Text("Your PC")
                 } footer: {
                     Text("Plug this iPhone into your PC or join the same Wi-Fi. Wave needs to be open on the PC, with Phone sync turned on in its settings.")
                 }
 
-                if library.progress != nil || !library.message.isEmpty {
-                    Section("Status") {
-                        Text(library.message)
-                        if let progress = library.progress, progress.total > 0 {
-                            ProgressView(value: Double(progress.done), total: Double(progress.total)) {
-                                Text("\(progress.done) of \(progress.total) files")
-                            }
+                Section {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("All songs")
+                            Text("\(library.tracks.count) of \(library.data.tracks.count) on this iPhone")
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
                         }
+                        Spacer()
+                        DownloadButton(key: "all", name: "all songs", ids: library.data.tracks.map(\.id))
                     }
+                } footer: {
+                    Text("To download just one playlist, use its button in the Playlists tab. Keep Wave open while it downloads.")
                 }
-
-                Section { LabeledContent("Songs on this iPhone", value: "\(library.tracks.count)") }
             }
             .scrollContentBackground(.hidden)
             .background(Color.waveBackground)
             .navigationTitle("Sync")
         }
-        .task { await library.watchConnection() }
+        .onAppear { library.looksOften = true }
+        .onDisappear { library.looksOften = false }
     }
 }
