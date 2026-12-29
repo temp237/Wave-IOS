@@ -42,6 +42,9 @@ final class CableBridge {
         parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!)
         guard let listener = try? NWListener(using: parameters) else { return nil }
         listener.newConnectionHandler = accept
+        listener.stateUpdateHandler = { state in
+            if case .failed(let error) = state { print("::warning::Listener \(port) failed: \(error)") }
+        }
         listener.start(queue: queue)
         return listener
     }

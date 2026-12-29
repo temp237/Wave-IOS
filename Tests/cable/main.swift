@@ -1,6 +1,8 @@
 import Foundation
 import Network
 
+setbuf(stdout, nil)
+
 let songSize = 8_000_000
 let song = Data((0..<songSize).map { UInt8(truncatingIfNeeded: $0 &* 31) })
 
@@ -57,7 +59,10 @@ final class FakePC {
 }
 
 func check(_ condition: Bool, _ name: String) {
-    guard condition else { fatalError("FAILED: \(name)") }
+    guard condition else {
+        print("::error::Failed: \(name)")
+        exit(1)
+    }
     print("ok: \(name)")
 }
 
@@ -79,7 +84,7 @@ for closesFirst in [true, false] {
     bridge.restart()
     let pc = FakePC(closesFirst: closesFirst)
     pc.queue.async { pc.plugIn() }
-    check(await waitUntil { bridge.isConnected }, "notices the cable")
+    check(await waitUntil { bridge.isConnected }, "notices the cable, closesFirst=\(closesFirst)")
     check(await server.isWave(), "finds Wave through the cable")
 
     let count = 40
@@ -91,8 +96,13 @@ for closesFirst in [true, false] {
             let file = folder.appending(path: "\(next)")
             next += 1
             group.addTask {
-                let size = try await server.download("/audio/a", to: file)
-                guard size == songSize, try Data(contentsOf: file) == song else { throw WaveError(message: "damaged file") }
+                do {
+                    let size = try await server.download("/audio/a", to: file)
+                    check(size == songSize, "file \(file.lastPathComponent) is \(size) of \(songSize) bytes")
+                    check(try Data(contentsOf: file) == song, "file \(file.lastPathComponent) is undamaged")
+                } catch {
+                    check(false, "download \(file.lastPathComponent), closesFirst=\(closesFirst): \(error)")
+                }
             }
         }
         for _ in 0..<WaveServer.parallelDownloads { start() }
