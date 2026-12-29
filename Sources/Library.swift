@@ -17,6 +17,7 @@ final class Library: ObservableObject {
     @Published private(set) var downloaded: [String: String] = [:]
     @Published private(set) var connection: Connection?
     @Published private(set) var isRefreshing = false
+    @Published private(set) var speed = 0.0
     @Published private var requests: [Request] = []
     @Published var problem: String?
 
@@ -124,12 +125,26 @@ final class Library: ObservableObject {
         if isIdle { Task { await runRequests() } }
     }
 
+    private func bestServer() -> WaveServer? {
+        var best = connection
+        if cable.isConnected {
+            best = .cable
+        } else if connection == .cable {
+            best = UserDefaults.standard.string(forKey: "host").map { .wifi($0) }
+        }
+        if connection != best { connection = best }
+        return best?.server
+    }
+
     private func runRequests() async {
         UIApplication.shared.isIdleTimerDisabled = true
-        defer { UIApplication.shared.isIdleTimerDisabled = false }
+        defer {
+            UIApplication.shared.isIdleTimerDisabled = false
+            speed = 0
+        }
         var failed = 0
-        while let request = requests.first, let connection {
-            let result = await copy(missing(request.ids), from: connection.server)
+        while let request = requests.first {
+            let result = await copy(missing(request.ids))
             failed += result.failed
             do {
                 try save(downloaded, "downloaded.json")
@@ -150,7 +165,7 @@ final class Library: ObservableObject {
         }
     }
 
-    private func copy(_ tracks: [Track], from server: WaveServer) async -> (failed: Int, lostConnection: Bool) {
+    private func copy(_ tracks: [Track]) async -> (failed: Int, lostConnection: Bool) {
         let covers = Set(tracks.map(\.cover)).filter {
             !$0.isEmpty && !FileManager.default.fileExists(atPath: coverURL($0).path)
         }
@@ -160,20 +175,26 @@ final class Library: ObservableObject {
         var remaining = jobs.makeIterator()
         var failed = 0
         var failedInARow = 0
-        await withTaskGroup(of: (Track?, Bool).self) { group in
+        let started = Date.now
+        var recent: [(at: Date, bytes: Int)] = []
+        await withTaskGroup(of: (Track?, Int?).self) { group in
             func start() {
-                guard failedInARow < 5, let job = remaining.next() else { return }
-                group.addTask {
-                    do {
-                        try await server.download(job.path, to: job.destination)
-                        return (job.track, true)
-                    } catch {
-                        return (job.track, false)
+                guard failedInARow < WaveServer.parallelDownloads, let job = remaining.next() else { return }
+                group.addTask { [self] in
+                    for _ in 0..<2 {
+                        guard let server = await bestServer() else { break }
+                        if let bytes = try? await server.download(job.path, to: job.destination) { return (job.track, bytes) }
                     }
+                    return (job.track, nil)
                 }
             }
-            for _ in 0..<3 { start() }
-            while let (track, isDone) = await group.next() {
+            for _ in 0..<WaveServer.parallelDownloads { start() }
+            while let (track, bytes) = await group.next() {
+                let isDone = bytes != nil
+                let now = Date.now
+                recent.append((now, bytes ?? 0))
+                recent.removeAll { now.timeIntervalSince($0.at) > 5 }
+                speed = Double(recent.reduce(0) { $0 + $1.bytes }) / min(5, max(0.5, now.timeIntervalSince(started)))
                 failedInARow = isDone ? 0 : failedInARow + 1
                 if let track {
                     if isDone {
@@ -187,6 +208,7 @@ final class Library: ObservableObject {
             }
         }
         guard failedInARow > 0 else { return (failed, false) }
+        guard let server = bestServer() else { return (failed, true) }
         return (failed, !(await server.isWave()))
     }
 

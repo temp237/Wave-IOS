@@ -16,6 +16,9 @@ struct SyncView: View {
                             Text("Looking for your PC…")
                         }
                     }
+                    if library.speed > 0 {
+                        LabeledContent("Speed", value: String(format: "%.1f MB/s", library.speed / 1_000_000))
+                    }
                     Button(library.isRefreshing ? "Checking…" : "Check for changes") { Task { await library.refresh() } }
                         .disabled(library.connection == nil || library.isRefreshing || library.isDownloading)
                 } header: {

@@ -16,6 +16,15 @@ struct WaveServer {
         return URLSession(configuration: settings)
     }()
 
+    private static let transfers: URLSession = {
+        let settings = URLSessionConfiguration.ephemeral
+        settings.httpMaximumConnectionsPerHost = Self.parallelDownloads
+        settings.timeoutIntervalForRequest = 20
+        return URLSession(configuration: settings)
+    }()
+
+    static let parallelDownloads = 8
+
     private struct Reply: Decodable {
         let app: String?
         let error: String?
@@ -28,7 +37,7 @@ struct WaveServer {
         parts.port = port
         parts.path = path
         guard let url = parts.url else { throw WaveError(message: "Couldn't reach your PC.") }
-        return URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
+        return URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
     }
 
     private func check(_ response: URLResponse, _ body: Data?) throws {
@@ -49,11 +58,13 @@ struct WaveServer {
         return try JSONDecoder().decode(LibraryData.self, from: data)
     }
 
-    func download(_ path: String, to destination: URL) async throws {
-        let (file, response) = try await URLSession.shared.download(for: request(path))
+    func download(_ path: String, to destination: URL) async throws -> Int {
+        let (file, response) = try await Self.transfers.download(for: request(path))
         defer { try? FileManager.default.removeItem(at: file) }
         try check(response, nil)
+        let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         try? FileManager.default.removeItem(at: destination)
         try FileManager.default.moveItem(at: file, to: destination)
+        return size
     }
 }

@@ -75,7 +75,7 @@ final class CableBridge {
     }
 
     private func readCable(_ link: Link) {
-        link.cable.receive(minimumIncompleteLength: 1, maximumLength: 256 * 1024) { [weak self] data, _, isDone, error in
+        link.cable.receive(minimumIncompleteLength: 1, maximumLength: 1024 * 1024) { [weak self] data, _, isDone, error in
             guard let self else { return }
             guard let local = link.local, error == nil else {
                 close(link)

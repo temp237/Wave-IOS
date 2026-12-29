@@ -18,6 +18,8 @@ jobs:
         run: |
           swiftc Sources/PlayQueue.swift Sources/Subnet.swift Sources/Models.swift Tests/main.swift -o "$RUNNER_TEMP/wave-tests"
           "$RUNNER_TEMP/wave-tests"
+          swiftc -O Sources/CableBridge.swift Sources/WaveServer.swift Sources/Models.swift Tests/cable/main.swift -o "$RUNNER_TEMP/cable-tests"
+          "$RUNNER_TEMP/cable-tests"
       - name: Create the Xcode project
         run: |
           brew install xcodegen
