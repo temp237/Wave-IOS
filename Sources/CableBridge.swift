@@ -84,7 +84,7 @@ final class CableBridge {
                 close(link)
                 return
             }
-            local.send(content: data, contentContext: isDone ? .finalMessage : .defaultMessage, isComplete: isDone, completion: .contentProcessed { error in
+            local.send(content: data, contentContext: isDone ? .finalMessage : .defaultMessage, isComplete: true, completion: .contentProcessed { error in
                 if isDone || error != nil {
                     self.close(link)
                 } else {
